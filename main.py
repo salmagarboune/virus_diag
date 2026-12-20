@@ -1,52 +1,41 @@
-"""Point d'entrée : python main.py   (ou python main.py --cli)"""
+"""Point d'entree : python main.py   (ou python main.py --cli)"""
 import sys
 from pathlib import Path
 
 from data.generate_data import generate
-from core.dataset import Dataset
-from core.logistic_regression import LogisticRegression
-from core.neural_network import NeuralNetwork
-from core.optimizer import GradientDescent
-from pipeline.trainer import Trainer
-from pipeline.evaluator import Evaluator
-from pipeline.predictor import ClinicalPredictor
-from utils.preprocessing import Standardizer
+from pipeline.trainer import train_with_builder
 from app.api import ClinicalAPI
 from app.interface_clinique import run_cli
 
 CSV = Path(__file__).parent / "data" / "patient_data.csv"
+
+MODELES = {"Regression logistique": "logistic_regression",
+           "Reseau de neurones": "neural_network"}
 
 
 def main():
     if not CSV.exists():
         generate(CSV)
 
-    ds = Dataset(CSV).load()
-    X_tr, X_te, y_tr, y_te = ds.split()
-    scaler = Standardizer().fit(X_tr)
-    X_tr_s, X_te_s = scaler.transform(X_tr), scaler.transform(X_te)
-    d = X_tr.shape[1]
-
-    modeles = {"Régression logistique": LogisticRegression(d),
-               "Réseau de neurones": NeuralNetwork(d, hidden=8)}
-    predictors = {}
-
-    for nom, modele in modeles.items():
-        Trainer(GradientDescent(lr=0.1), epochs=1500).train(modele, X_tr_s, y_tr)
-        res = Evaluator().evaluate(modele, X_te_s, y_te)
+    systems = {}
+    for nom, model_type in MODELES.items():
+        # le pipeline est construit etape par etape par le Builder
+        system = train_with_builder(CSV, model_type, lr=0.1, epochs=1500)
+        res = system.evaluate()
         print(f"{nom:22s}", {k: round(v, 3) for k, v in res.items()})
-        predictors[nom] = ClinicalPredictor(modele, scaler, ds.feature_names)
+        systems[nom] = system
 
     patient = {"age": 45, "temperature": 39.2, "toux": 1,
                "fatigue": 1, "saturation_o2": 91.0}
     print("\nPatient test :", patient)
-    for nom, p in predictors.items():
-        print(f"  {nom:22s} -> {p.diagnose(patient)}")
+    for nom, s in systems.items():
+        print(f"  {nom:22s} -> {s.diagnose(patient)}")
 
-    print("\nAPI :", ClinicalAPI(predictors["Régression logistique"]).post_diagnose(patient))
+    api_predictor = systems["Regression logistique"].predictor
+    print("\nAPI :", ClinicalAPI(api_predictor).post_diagnose(patient))
 
     if "--cli" in sys.argv:
-        run_cli(predictors["Régression logistique"])
+        run_cli(api_predictor)
 
 
 if __name__ == "__main__":
